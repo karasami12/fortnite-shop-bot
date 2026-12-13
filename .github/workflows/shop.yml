@@ -1,0 +1,47 @@
+name: Fortnite shop bot
+
+on:
+  schedule:
+    # Магазин обновляется в 00:00 UTC = 03:00 МСК.
+    # Пробуем несколько раз: GitHub может задержать запуск на 5-20 минут.
+    # 00:05, 00:20, 00:35, 00:50 и 01:05 UTC
+    - cron: '5,20,35,50 0 * * *'
+    - cron: '5 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fortnite-shop-bot
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Скачать репозиторий
+        uses: actions/checkout@v4
+
+      - name: Установить зависимости
+        run: npm install --omit=dev --no-audit --no-fund
+
+      - name: Проверить магазин и отправить новые предметы
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node bot.js
+
+      - name: Запомнить, что магазин за сегодня уже отправлен
+        run: |
+          if [ -z "$(git status --porcelain state.json)" ]; then
+            echo "Состояние не изменилось — коммит не нужен."
+            exit 0
+          fi
+          git config user.name "fortnite-shop-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state.json
+          git commit -m "state: shop sent"
+          git push
