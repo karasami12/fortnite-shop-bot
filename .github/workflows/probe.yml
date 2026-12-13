@@ -1,0 +1,34 @@
+name: probe
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Проверить доступность видео и данных
+        run: |
+          node - <<'JS'
+          (async () => {
+            const urls = [
+              'https://fnggcdn.com/items/4761/video.mp4?5',
+              'https://fortnite.gg/data/items/all.en.js',
+              'https://fortnite-api.com/v2/shop?language=en',
+            ];
+            for (const u of urls) {
+              const started = Date.now();
+              try {
+                const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/124.0' } });
+                const b = Buffer.from(await r.arrayBuffer());
+                console.log(u, '->', r.status, r.headers.get('content-type'), (b.length / 1048576).toFixed(2) + ' MB', (Date.now() - started) + 'ms');
+                if (u.endsWith('.mp4?5')) {
+                  const head = b.subarray(0, 400000).toString('latin1');
+                  console.log('  audio track:', head.includes('mp4a'), '| video track:', head.includes('avc1'));
+                }
+              } catch (e) {
+                console.log(u, '-> ERROR', e.message, e.cause && e.cause.code, (Date.now() - started) + 'ms');
+              }
+            }
+          })();
+          JS
