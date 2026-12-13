@@ -8,6 +8,15 @@ on:
     - cron: '5,20,35,50 0 * * *'
     - cron: '5 1 * * *'
   workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Сколько предметов отправить (0 — все)'
+        required: false
+        default: '0'
+      force:
+        description: 'Отправить, даже если магазин за сегодня уже отправлялся'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -32,6 +41,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LIMIT: ${{ inputs.limit || '0' }}
+          FORCE: ${{ inputs.force && '1' || '' }}
         run: node bot.js
 
       - name: Запомнить, что магазин за сегодня уже отправлен
