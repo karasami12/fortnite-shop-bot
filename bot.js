@@ -24,6 +24,10 @@ const REQUEST_DELAY_MS = 1100; // пауза между сообщениями, 
 const CANVAS = 768;            // размер итоговой картинки (квадрат)
 const ART_BOX = 650;           // во сколько пикселей вписываем сам предмет
 const COMPOSE_WORKERS = 4;     // сколько картинок готовим одновременно
+const SHOP_API_EN = 'https://fortnite-api.com/v2/shop?language=en';
+const FGG_ITEMS_API = 'https://fortnite.gg/data/items/all.en.js';
+const FGG_VIDEO_URL = (id) => `https://fnggcdn.com/items/${id}/video.mp4`;
+const VIDEO_MAX_BYTES = 45 * 1024 * 1024;
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 const CHAT_ID = (process.env.TELEGRAM_CHAT_ID || '').trim();
@@ -108,6 +112,80 @@ async function fetchJson(url, attempts = 4) {
   throw lastError;
 }
 
+/** Скачивает файл в память (видео эмоции). */
+async function downloadFile(url) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; fortnite-shop-bot)' },
+    signal: AbortSignal.timeout(120000),
+  });
+  if (!res.ok) throw new Error(`видео: HTTP ${res.status}`);
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length > VIDEO_MAX_BYTES) throw new Error('видео слишком большое');
+  return buffer;
+}
+
+/** Каталог fortnite.gg: «английское название» → внутренний id (для ссылки на mp4). */
+let fggIndexPromise = null;
+function emoteVideoIndex() {
+  if (!fggIndexPromise) {
+    fggIndexPromise = (async () => {
+      const res = await fetch(FGG_ITEMS_API, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; fortnite-shop-bot)' },
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      const index = new Map();
+      const re = /\{id:(\d+)[^{}]*?name:"((?:[^"\\]|\\.)*)"/g;
+      let match;
+      while ((match = re.exec(text))) {
+        const name = match[2].replace(/\\"/g, '"').replace(/\\\\/g, '\\').toLowerCase();
+        if (!index.has(name)) index.set(name, Number(match[1]));
+      }
+      return index;
+    })().catch((error) => {
+      log(`Каталог fortnite.gg недоступен (${error.message}) — видео эмоций не будет.`);
+      return new Map();
+    });
+  }
+  return fggIndexPromise;
+}
+
+/** Английские названия предметов — по ним ищем видео в каталоге fortnite.gg. */
+async function englishNames() {
+  try {
+    const data = (await fetchJson(SHOP_API_EN))?.data;
+    const map = new Map();
+    for (const entry of data?.entries || []) {
+      for (const item of entry.brItems || []) {
+        if (item?.id && item?.name) map.set(item.id, item.name);
+      }
+    }
+    return map;
+  } catch (error) {
+    log(`Английские названия не загрузились (${error.message}) — видео эмоций не будет.`);
+    return new Map();
+  }
+}
+
+/** Подставляет эмоциям готовый mp4 со звуком (если он есть на CDN fortnite.gg). */
+async function attachVideos(items) {
+  const emotes = items.filter((item) => item.isEmote);
+  if (emotes.length === 0) return;
+  const [names, index] = await Promise.all([englishNames(), emoteVideoIndex()]);
+  if (index.size === 0) return;
+  let found = 0;
+  for (const item of emotes) {
+    const english = names.get(item.epicId);
+    if (!english) continue;
+    const id = index.get(String(english).toLowerCase());
+    if (!id) continue;
+    item.videoFile = FGG_VIDEO_URL(id);
+    found++;
+  }
+  log(`Видео найдено для ${found} из ${emotes.length} эмоций.`);
+}
+
 /** Запрос к Telegram обычным JSON (sendMessage и т.п.). */
 async function telegram(method, payload, attempts = 3) {
   if (DRY_RUN) return { dry_run: true };
@@ -188,6 +266,39 @@ async function sendPhotoFile(item, buffer, attempts = 3) {
   throw lastError;
 }
 
+/** Отправка видео файлом (multipart) — эмоция со звуком. */
+async function sendVideoFile(item, buffer, attempts = 3) {
+  if (DRY_RUN) return { dry_run: true };
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const form = new FormData();
+      form.append('chat_id', CHAT_ID);
+      form.append('caption', caption(item).slice(0, 1024));
+      form.append('parse_mode', 'HTML');
+      form.append('supports_streaming', 'true');
+      form.append('video', new Blob([buffer], { type: 'video/mp4' }), 'fortnite.mp4');
+
+      const res = await fetch(`${TG_API}${TOKEN}/sendVideo`, { method: 'POST', body: form });
+      const body = await res.json().catch(() => ({}));
+      if (body.ok) return body.result;
+
+      lastError = new Error(body.description || `HTTP ${res.status}`);
+      if (res.status === 429) {
+        const wait = (Number(body?.parameters?.retry_after) || 5) + 1;
+        log(`Telegram просит подождать ${wait} c...`);
+        await sleep(wait * 1000);
+        continue;
+      }
+      if (res.status < 500) throw lastError;
+    } catch (error) {
+      lastError = error;
+    }
+    if (attempt < attempts) await sleep(1500 * attempt);
+  }
+  throw lastError;
+}
+
 // ---------- разбор магазина ----------
 
 function buildItem(entry) {
@@ -203,6 +314,8 @@ function buildItem(entry) {
   let rarity = null;
   let extra = 0;
   let video = null;
+  let epicId = null;
+  let isEmote = false;
 
   if (entry.bundle && entry.bundle.name) {
     name = entry.bundle.name;
@@ -217,6 +330,8 @@ function buildItem(entry) {
     kind = item.type?.displayValue || null;
     rarity = item.rarity?.displayValue || null;
     video = item.showcaseVideo || null;
+    epicId = item.id || null;
+    isEmote = item.type?.value === 'emote';
   } else if (brItems.length > 1) {
     const first = brItems[0];
     name = first.name;
@@ -272,6 +387,8 @@ function buildItem(entry) {
     rarity,
     extra,
     video,
+    epicId,
+    isEmote,
     color: RARITY_COLORS[rarityKey] || '#7b8cff',
     price: Number(entry.finalPrice) || 0,
     regularPrice: Number(entry.regularPrice) || 0,
@@ -422,6 +539,17 @@ async function composeAll(items) {
 // ---------- отправка ----------
 
 async function sendItem(item, buffer) {
+  // Эмоции отправляем готовым видео со звуком, чтобы их можно было посмотреть в чате.
+  if (item.videoFile) {
+    try {
+      const video = await downloadFile(item.videoFile);
+      await sendVideoFile(item, video);
+      return;
+    } catch (error) {
+      log(`Видео «${item.name}» не отправилось (${error.message}), отправляю фото.`);
+    }
+  }
+
   const text = caption(item);
 
   if (buffer) {
@@ -485,6 +613,8 @@ async function main() {
     log(`Ограничение LIMIT=${LIMIT}: отправлю только ${items.length} шт.`);
   }
 
+  await attachVideos(items);
+
   if (DRY_RUN) {
     log('РЕЖИМ ПРОВЕРКИ: сообщения не отправляются.');
     console.log('----------------------------------------');
@@ -495,6 +625,7 @@ async function main() {
       console.log(`фото: ${item.image || '—'}`);
       const v = videoLink(item);
       if (v) console.log(`видео: ${v}`);
+      if (item.videoFile) console.log(`видео-файл: ${item.videoFile}`);
     }
     return;
   }
