@@ -1,0 +1,16 @@
+{
+  "name": "fortnite-shop-bot",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Telegram-бот: новые предметы в магазине Fortnite",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "sharp": "^0.33.5"
+  }
+}
