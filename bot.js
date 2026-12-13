@@ -138,9 +138,19 @@ async function telegram(method, payload, attempts = 3) {
   throw lastError;
 }
 
+/** Ссылка на официальное видео-превью предмета (обычно YouTube), если оно есть. */
+function videoLink(item) {
+  const raw = String(item.video || '').trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (/^[A-Za-z0-9_-]{11}$/.test(raw)) return `https://youtu.be/${raw}`;
+  return null;
+}
+
 /** Отправка фото файлом (multipart) — так картинка гарантированно без прозрачности. */
 async function sendPhotoFile(item, buffer, attempts = 3) {
   if (DRY_RUN) return { dry_run: true };
+  const video = videoLink(item);
   let lastError;
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
@@ -149,6 +159,14 @@ async function sendPhotoFile(item, buffer, attempts = 3) {
       form.append('caption', caption(item).slice(0, 1024));
       form.append('parse_mode', 'HTML');
       form.append('photo', new Blob([buffer], { type: 'image/jpeg' }), 'fortnite.jpg');
+      if (video) {
+        form.append(
+          'reply_markup',
+          JSON.stringify({
+            inline_keyboard: [[{ text: '▶️ Смотреть видео', url: video }]],
+          }),
+        );
+      }
 
       const res = await fetch(`${TG_API}${TOKEN}/sendPhoto`, { method: 'POST', body: form });
       const body = await res.json().catch(() => ({}));
@@ -184,18 +202,21 @@ function buildItem(entry) {
   let kind = null;
   let rarity = null;
   let extra = 0;
+  let video = null;
 
   if (entry.bundle && entry.bundle.name) {
     name = entry.bundle.name;
     image = entry.bundle.image || brItems[0]?.images?.featured || null;
     kind = 'Набор';
     rarity = brItems[0]?.rarity?.displayValue || null;
+    video = brItems[0]?.showcaseVideo || null;
   } else if (brItems.length === 1) {
     const item = brItems[0];
     name = item.name;
     image = item.images?.featured || item.images?.icon || null;
     kind = item.type?.displayValue || null;
     rarity = item.rarity?.displayValue || null;
+    video = item.showcaseVideo || null;
   } else if (brItems.length > 1) {
     const first = brItems[0];
     name = first.name;
@@ -203,6 +224,7 @@ function buildItem(entry) {
     kind = first.type?.displayValue || 'Комплект';
     rarity = first.rarity?.displayValue || null;
     extra = brItems.length - 1;
+    video = first.showcaseVideo || null;
   } else if (tracks.length) {
     const track = tracks[0];
     name = track.title;
@@ -249,6 +271,7 @@ function buildItem(entry) {
     kind,
     rarity,
     extra,
+    video,
     color: RARITY_COLORS[rarityKey] || '#7b8cff',
     price: Number(entry.finalPrice) || 0,
     regularPrice: Number(entry.regularPrice) || 0,
@@ -410,9 +433,10 @@ async function sendItem(item, buffer) {
     }
   }
 
+  const video = videoLink(item);
   await telegram('sendMessage', {
     chat_id: CHAT_ID,
-    text,
+    text: video ? `${text}\n\n▶️ <a href="${video}">Смотреть видео</a>` : text,
     parse_mode: 'HTML',
     disable_web_page_preview: true,
   });
@@ -469,6 +493,8 @@ async function main() {
       console.log('----------------------------------------');
       console.log(caption(item).replace(/<[^>]+>/g, ''));
       console.log(`фото: ${item.image || '—'}`);
+      const v = videoLink(item);
+      if (v) console.log(`видео: ${v}`);
     }
     return;
   }
