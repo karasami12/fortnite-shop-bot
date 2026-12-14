@@ -3,10 +3,10 @@ name: Fortnite shop bot
 on:
   schedule:
     # Магазин обновляется в 00:00 UTC = 03:00 МСК.
-    # Пробуем несколько раз: GitHub может задержать запуск на 5-20 минут.
-    # 00:05, 00:20, 00:35, 00:50 и 01:05 UTC
-    - cron: '5,20,35,50 0 * * *'
-    - cron: '5 1 * * *'
+    # GitHub запускает расписание «по возможности»: 14.12 ночной запуск опоздал на 13 часов.
+    # Поэтому проверяем магазин каждые 20 минут круглосуточно — отправит только тот запуск,
+    # который первым увидит новый магазин, остальные сразу выходят (дублей нет).
+    - cron: '*/20 * * * *'
   workflow_dispatch:
     inputs:
       limit:
@@ -33,6 +33,12 @@ jobs:
     steps:
       - name: Скачать репозиторий
         uses: actions/checkout@v4
+
+      - name: Кэш зависимостей
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ hashFiles('package.json') }}
 
       - name: Установить зависимости
         run: npm install --omit=dev --no-audit --no-fund
